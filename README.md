@@ -10,6 +10,28 @@ secrets, and everything runs locally.
 
 ---
 
+## Demo
+
+A deliberate outage (`docker compose stop dashboard`) was detected, diagnosed by the AI and resolved in 1 min 29 s.
+
+| Telegram AI alert | Telegram resolved |
+|---|---|
+| ![Telegram AI alert](docs/screenshots/telegram-ai-alert.png) | ![Telegram resolved](docs/screenshots/telegram-resolved.png) |
+
+![Dashboard](docs/screenshots/dashboard.png)
+
+![Uptime Kuma monitors](docs/screenshots/uptime-kuma-monitors.png)
+
+## Results
+
+| Metric | Value |
+|---|---|
+| Automated tests | 6 of 6 passing |
+| Demo outage time to resolve | 1 min 29 s |
+| Cost to build and run | $0 (local Docker + free tiers) |
+
+---
+
 ## What it does
 
 1. **Prometheus** scrapes real host metrics from **node-exporter** and evaluates
@@ -235,8 +257,9 @@ These are the one-time steps the code cannot do for you.
 Pick one provider:
 
 - **Gemini:** create a key in Google AI Studio, set
-  `LLM_PROVIDER=gemini` and `LLM_API_KEY=...` (default model
-  `gemini-2.5-flash`).
+  `LLM_PROVIDER=gemini` and `LLM_API_KEY=...`, then set `LLM_MODEL` in `.env`
+  (tested with `gemini-4-hydrogen`, fallback `gemini-3.5-flash-lite`).
+  Model names change over time, so always use a model currently listed by the provider.
 - **Groq:** create a key in the Groq console, set `LLM_PROVIDER=groq` and
   `LLM_API_KEY=...` (default model `llama-3.3-70b-versatile`).
 - **Ollama (local, no key):**
@@ -271,6 +294,9 @@ Pick one provider:
      ```
    - Enable **Default** so new monitors use it, then click **Test**.
 4. Any down/up heartbeat now creates/closes an incident.
+
+> The Test button sends empty monitor data, so a Custom Body test can return 400.
+> Use **Preset - application/json** for the webhook, or verify with a real outage.
 
 > Prefer container names (`noc-api`, `noc-dashboard`) over `localhost` when
 > Uptime Kuma talks to the API, because it runs inside the Compose network.
@@ -389,23 +415,25 @@ processor, checks severity, AI fallback, MTTD, resolution, and `/stats`.
 
 ## Screenshots
 
-Add your own screenshots to `docs/screenshots/` and update this table. The
-suggested set:
+Real screenshots from a local run are in `docs/screenshots/`.
 
-| File | What to capture |
+| Screenshot | What it shows |
 |---|---|
-| `docs/screenshots/dashboard.png` | KPI row (open, MTTD, MTTR, SLA) + incident table |
-| `docs/screenshots/diagnosis.png` | AI diagnosis viewer + runbook expander |
-| `docs/screenshots/telegram.png` | P2 alert with AI diagnosis, plus `/status` reply |
-| `docs/screenshots/prometheus.png` | Firing alert and graph |
-| `docs/screenshots/alertmanager.png` | Active alert forwarded to `noc-api` |
-| `docs/screenshots/uptime-kuma.png` | Monitor list and custom webhook config |
+| [dashboard.png](docs/screenshots/dashboard.png) | Dashboard KPI row and incident table |
+| [telegram-ai-alert.png](docs/screenshots/telegram-ai-alert.png) | Telegram alert with AI diagnosis |
+| [telegram-resolved.png](docs/screenshots/telegram-resolved.png) | Telegram resolved notification |
+| [uptime-kuma-monitors.png](docs/screenshots/uptime-kuma-monitors.png) | Uptime Kuma monitor list |
+| [uptime-kuma-monitor-detail.png](docs/screenshots/uptime-kuma-monitor-detail.png) | Uptime Kuma monitor detail |
 
-Example markdown to use once the files exist:
-
-```markdown
 ![Dashboard](docs/screenshots/dashboard.png)
-```
+
+![Telegram AI alert](docs/screenshots/telegram-ai-alert.png)
+
+![Telegram resolved](docs/screenshots/telegram-resolved.png)
+
+![Uptime Kuma monitors](docs/screenshots/uptime-kuma-monitors.png)
+
+![Uptime Kuma monitor detail](docs/screenshots/uptime-kuma-monitor-detail.png)
 
 ---
 
@@ -448,6 +476,15 @@ This is an educational demo, not a hardened production service.
   change cloud resources.
 
 ---
+
+## Roadmap (AWS stage)
+
+Planned next steps for a small cloud deployment:
+
+- Run the stack on an EC2 `t3.small` with an AWS Budget alert.
+- Route a CloudWatch alarm to SNS and into `/webhook/sns`.
+- Add a Lambda that reboots a failed instance (with clear guardrails).
+- Publish a simple public status page.
 
 ## License / attribution
 
