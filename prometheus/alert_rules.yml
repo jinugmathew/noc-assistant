@@ -1,0 +1,60 @@
+# Alert rules for the NOC Assistant.
+# Severities map to P1-P4 in noc-api (P1 = critical, P2 = high, P3 = medium).
+#
+# The "for:" clause is the pending period. Prometheus waits that long before
+# firing, which is why MTTD for these alerts is roughly the pending period.
+groups:
+  - name: noc-assistant.rules
+    rules:
+      # CPU above 80% for 2 minutes (matches the project requirement).
+      - alert: HighCPU
+        expr: 100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[2m])) * 100) > 80
+        for: 2m
+        labels:
+          severity: P2
+        annotations:
+          summary: "High CPU usage on {{ $labels.instance }}"
+          description: "CPU usage has been above 80% for 2 minutes (current value: {{ $value }}%)."
+
+      # Memory above 85% for 5 minutes.
+      - alert: HighMemory
+        expr: (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100 > 85
+        for: 5m
+        labels:
+          severity: P2
+        annotations:
+          summary: "High memory usage on {{ $labels.instance }}"
+          description: "Available memory has been below 15% for 5 minutes (current usage: {{ $value }}%)."
+
+      # Any non-virtual filesystem above 85% full.
+      - alert: DiskFull
+        expr: max by (instance) ((1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs", mountpoint!~"/etc/hosts|/etc/hostname|/etc/resolv.conf"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs", mountpoint!~"/etc/hosts|/etc/hostname|/etc/resolv.conf"}) * 100) > 85
+        for: 5m
+        labels:
+          severity: P1
+        annotations:
+          summary: "Disk almost full on {{ $labels.instance }}"
+          description: "A filesystem is more than 85% full. Free space before writes start failing."
+
+      # A scrape target is unreachable for 1 minute. Stopping node-exporter
+      # (scripts/simulate_incident.sh down) triggers this alert.
+      - alert: InstanceDown
+        expr: up{job=~"node-exporter|prometheus"} == 0
+        for: 1m
+        labels:
+          severity: P1
+        annotations:
+          summary: "Target {{ $labels.instance }} is down"
+          description: "Prometheus has failed to scrape {{ $labels.job }} / {{ $labels.instance }} for 1 minute."
+
+      # Demo latency alert: Prometheus scrape latency above 1 second.
+      # For real HTTP latency, add a blackbox-exporter probe and alert on
+      # probe_duration_seconds instead.
+      - alert: HighLatency
+        expr: avg(scrape_duration_seconds) > 1
+        for: 5m
+        labels:
+          severity: P3
+        annotations:
+          summary: "Elevated scrape latency"
+          description: "Average Prometheus scrape duration has been above 1 second for 5 minutes."

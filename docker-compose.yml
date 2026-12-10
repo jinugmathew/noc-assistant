@@ -1,0 +1,137 @@
+# NOC Assistant - full demo stack.
+# Run from this folder:  docker compose up -d --build
+# Stop:                  docker compose down
+# Reset data:            docker compose down -v   (deletes the SQLite DB and volumes)
+name: noc-assistant
+
+services:
+  # -------------------------------------------------------------------------
+  # Core API: receives webhooks, stores incidents, calls the LLM, sends Telegram
+  # -------------------------------------------------------------------------
+  noc-api:
+    build:
+      context: ./noc-api
+    container_name: noc-api
+    restart: unless-stopped
+    ports:
+      - "${API_PORT:-8000}:8000"
+    environment:
+      DATABASE_PATH: /data/noc.db
+      LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-25}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      TELEGRAM_POLLING: ${TELEGRAM_POLLING:-true}
+      SNS_AUTO_CONFIRM: ${SNS_AUTO_CONFIRM:-false}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - noc_data:/data
+    extra_hosts:
+      # Lets the container reach Ollama (or other tools) running on Windows.
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # -------------------------------------------------------------------------
+  # Streamlit dashboard (read-only view of the API)
+  # -------------------------------------------------------------------------
+  dashboard:
+    build:
+      context: ./dashboard
+    container_name: noc-dashboard
+    restart: unless-stopped
+    ports:
+      - "${DASHBOARD_PORT:-8501}:8501"
+    environment:
+      API_BASE_URL: http://noc-api:8000
+      RUNBOOK_DIR: /runbooks
+    volumes:
+      - ./runbooks:/runbooks:ro
+    depends_on:
+      noc-api:
+        condition: service_healthy
+
+  # -------------------------------------------------------------------------
+  # Prometheus: scrapes node-exporter and evaluates alert rules
+  # -------------------------------------------------------------------------
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: noc-prometheus
+    restart: unless-stopped
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --web.enable-lifecycle
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/alert_rules.yml:/etc/prometheus/alert_rules.yml:ro
+      - prom_data:/prometheus
+    depends_on:
+      - alertmanager
+
+  # -------------------------------------------------------------------------
+  # Alertmanager: groups Prometheus alerts and forwards them to noc-api
+  # -------------------------------------------------------------------------
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: noc-alertmanager
+    restart: unless-stopped
+    ports:
+      - "${ALERTMANAGER_PORT:-9093}:9093"
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager_data:/alertmanager
+    depends_on:
+      # The receiver only becomes reachable once noc-api has started. If it is
+      # not ready yet, Alertmanager retries the webhook automatically.
+      noc-api:
+        condition: service_started
+
+  # -------------------------------------------------------------------------
+  # Host metrics exporter (CPU, memory, disk, network)
+  # -------------------------------------------------------------------------
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    container_name: noc-node-exporter
+    restart: unless-stopped
+    ports:
+      - "${NODE_EXPORTER_PORT:-9100}:9100"
+    command:
+      - --path.procfs=/proc
+      - --path.sysfs=/sys
+
+  # -------------------------------------------------------------------------
+  # Uptime Kuma: synthetic uptime checks with its own web UI
+  # -------------------------------------------------------------------------
+  uptime-kuma:
+    image: louislam/uptime-kuma:1
+    container_name: noc-uptime-kuma
+    restart: unless-stopped
+    ports:
+      - "${UPTIME_KUMA_PORT:-3001}:3001"
+    volumes:
+      - uptime_kuma_data:/app/data
+
+volumes:
+  noc_data:
+  prom_data:
+  alertmanager_data:
+  uptime_kuma_data:

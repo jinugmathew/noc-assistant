@@ -1,0 +1,22 @@
+# Alertmanager: group alerts and deliver them to the NOC API.
+# The webhook receiver is the only integration needed for the demo.
+
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: noc-api
+  group_by:
+    - alertname
+    - instance
+  group_wait: 5s
+  group_interval: 1m
+  repeat_interval: 4h
+
+receivers:
+  - name: noc-api
+    webhook_configs:
+      - url: http://noc-api:8000/webhook/alertmanager
+        # Also notify noc-api when an alert resolves, so it can close the
+        # incident and send a recovery message to Telegram.
+        send_resolved: true

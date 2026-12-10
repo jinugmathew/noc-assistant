@@ -1,0 +1,33 @@
+# Prometheus configuration for the NOC Assistant demo.
+# Prometheus evaluates the alert rules, then forwards firing/resolved alerts
+# to Alertmanager, which POSTs them to noc-api.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    monitor: noc-assistant
+
+rule_files:
+  - /etc/prometheus/alert_rules.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+            - alertmanager:9093
+
+scrape_configs:
+  # Prometheus scraping itself. Also feeds the HighLatency demo alert.
+  - job_name: prometheus
+    static_configs:
+      - targets:
+          - localhost:9090
+
+  # Host metrics: CPU, memory, filesystem, network.
+  - job_name: node-exporter
+    static_configs:
+      - targets:
+          - node-exporter:9100
+        labels:
+          host: docker-desktop
