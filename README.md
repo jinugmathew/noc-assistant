@@ -26,7 +26,7 @@ A deliberate outage (`docker compose stop dashboard`) was detected, diagnosed by
 
 | Metric | Value |
 |---|---|
-| Automated tests | 6 of 6 passing |
+| Automated tests | 9 of 9 passing |
 | Demo outage time to resolve | 1 min 29 s |
 | Cost to build and run | $0 (local Docker + free tiers) |
 
@@ -213,6 +213,8 @@ Compose.
 | `TELEGRAM_CHAT_ID` | empty | Your user/group/channel id |
 | `TELEGRAM_POLLING` | `true` | Enable `/status` and `/incidents` replies |
 | `SNS_AUTO_CONFIRM` | `false` | Keep false unless you really want auto-confirm |
+| `SNS_WEBHOOK_TOKEN` | empty | Shared secret required as `?token=`; empty rejects all SNS calls |
+| `SNS_TOPIC_ARN` | empty | Only this exact SNS topic ARN is accepted; empty rejects all |
 | `API_PORT` | `8000` | Host port for noc-api |
 | `DASHBOARD_PORT` | `8501` | Host port for Streamlit |
 | `PROMETHEUS_PORT` | `9090` | Host port for Prometheus |
@@ -303,9 +305,12 @@ Pick one provider:
 
 ### 4. AWS SNS (optional, later)
 
-The endpoint handles `SubscriptionConfirmation` but **does not confirm it by
-default**. See [aws/README.md](aws/README.md). Do not expose this local endpoint
-to the internet; use a tunnel and signature verification before production.
+The endpoint requires `?token=<SNS_WEBHOOK_TOKEN>` on every request and an
+exact `TopicArn` match with `SNS_TOPIC_ARN`; otherwise it returns 403. Set both
+values in `.env` before connecting SNS. The endpoint handles
+`SubscriptionConfirmation` but **does not confirm it by default**. See
+[aws/README.md](aws/README.md). Do not expose this local endpoint to the
+internet; use a tunnel and signature verification before production.
 
 ---
 
@@ -405,7 +410,13 @@ python tests/test_webhook.py
 ```
 
 It posts fake Alertmanager, Uptime Kuma and SNS alerts, waits for the background
-processor, checks severity, AI fallback, MTTD, resolution, and `/stats`.
+processor, checks severity, AI fallback, MTTD, resolution, and `/stats`. SNS
+tests also verify that a wrong/missing token and a wrong topic ARN are rejected
+with 403.
+
+> The SNS tests read `SNS_WEBHOOK_TOKEN` and `SNS_TOPIC_ARN` from your shell,
+> with test defaults. If you changed them in `.env`, set the same values before
+> running the tests.
 
 - Tests create real demo incidents.
 - If Telegram is configured, test alerts are sent to your chat.
@@ -461,10 +472,13 @@ See [docs/troubleshooting.md](docs/troubleshooting.md). Common ones:
 
 This is an educational demo, not a hardened production service.
 
-- Webhook endpoints are **unauthenticated**. Put them behind a reverse proxy
-  with auth/TLS if exposed.
-- No AWS SNS **signature verification**; do not trust public SNS traffic without
-  implementing it.
+- Alertmanager and Uptime Kuma webhooks are **unauthenticated**. Put them
+  behind a reverse proxy with auth/TLS if exposed.
+- SNS webhooks require a shared `?token=` secret (constant-time comparison) and
+  an exact `TopicArn` match. Configure `SNS_WEBHOOK_TOKEN` and `SNS_TOPIC_ARN`;
+  an empty value rejects every SNS request. The token is stripped from logs.
+- No AWS SNS **signature verification**; the shared token is not a substitute
+  for validating SNS signatures in a real deployment.
 - SQLite is not encrypted and lives on a Docker volume.
 - Secrets are env vars; use a secret manager in real deployments.
 - The dashboard has no login. Bind ports to localhost or add auth.

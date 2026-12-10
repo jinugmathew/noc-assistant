@@ -11,6 +11,10 @@ Optional:
     set NOC_API_URL=http://localhost:8000     # PowerShell
     export NOC_API_URL=http://localhost:8000  # Git Bash
 
+The SNS tests read SNS_WEBHOOK_TOKEN and SNS_TOPIC_ARN from the environment,
+with safe test defaults. If you changed them in .env, set the same values in
+your shell before running the tests.
+
 The tests create real incidents (and real Telegram messages if the bot is
 configured). They use a timestamp suffix so repeated runs do not collide.
 """
@@ -23,14 +27,25 @@ import unittest
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlencode
 
 BASE_URL = os.getenv("NOC_API_URL", "http://localhost:8000").rstrip("/")
 SUFFIX = str(int(time.time()))
 WAIT_TIMEOUT = 90  # seconds; allows time for a slow LLM call
 
+# Must match the values used by the running noc-api container.
+SNS_TOKEN = os.getenv("SNS_WEBHOOK_TOKEN", "test-sns-token")
+SNS_TOPIC_ARN = os.getenv(
+    "SNS_TOPIC_ARN", "arn:aws:sns:us-east-1:123456789012:noc-demo"
+)
+
 
 def http_json(method: str, path: str, payload: dict | None = None) -> tuple[int, dict]:
-    """Perform a JSON HTTP request using only the standard library."""
+    """Perform a JSON HTTP request using only the standard library.
+
+    HTTP error statuses are returned instead of raised so tests can assert on
+    403/400 responses.
+    """
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     request = urllib.request.Request(
         BASE_URL + path,
@@ -38,9 +53,27 @@ def http_json(method: str, path: str, payload: dict | None = None) -> tuple[int,
         method=method,
         headers={"Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(request, timeout=20) as response:
-        body = response.read().decode("utf-8") or "{}"
-        return response.status, json.loads(body)
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            body = response.read().decode("utf-8") or "{}"
+            return response.status, json.loads(body)
+    except urllib.error.HTTPError as exc:
+        try:
+            body = exc.read().decode("utf-8") or "{}"
+        finally:
+            exc.close()
+        try:
+            parsed = json.loads(body)
+        except json.JSONDecodeError:
+            parsed = {"detail": body}
+        return exc.code, parsed
+
+
+def sns_path(token: str | None = SNS_TOKEN) -> str:
+    """Build the SNS webhook path with the shared token query parameter."""
+    if token is None:
+        return "/webhook/sns"
+    return "/webhook/sns?" + urlencode({"token": token})
 
 
 def wait_for_incident(match, timeout: int = WAIT_TIMEOUT) -> dict:
@@ -230,13 +263,43 @@ class NocWebhookTests(unittest.TestCase):
         payload = {
             "Type": "SubscriptionConfirmation",
             "MessageId": f"msg-{SUFFIX}",
-            "TopicArn": "arn:aws:sns:us-east-1:123456789012:noc-demo",
+            "TopicArn": SNS_TOPIC_ARN,
             "Message": "You have chosen to subscribe to the topic.",
             "SubscribeURL": "https://sns.us-east-1.amazonaws.com/?Action=ConfirmSubscription",
         }
-        status, body = http_json("POST", "/webhook/sns", payload)
-        self.assertEqual(status, 202)
+        status, body = http_json("POST", sns_path(), payload)
+        self.assertEqual(status, 202, body)
         self.assertEqual(body["status"], "confirmation_pending")
+
+    def test_04b_sns_rejects_wrong_token(self) -> None:
+        payload = {
+            "Type": "Notification",
+            "MessageId": f"msg-wrong-token-{SUFFIX}",
+            "TopicArn": SNS_TOPIC_ARN,
+            "Message": "{}",
+        }
+        status, body = http_json("POST", sns_path("definitely-wrong"), payload)
+        self.assertEqual(status, 403, body)
+
+    def test_04c_sns_rejects_missing_token(self) -> None:
+        payload = {
+            "Type": "Notification",
+            "MessageId": f"msg-no-token-{SUFFIX}",
+            "TopicArn": SNS_TOPIC_ARN,
+            "Message": "{}",
+        }
+        status, body = http_json("POST", sns_path(None), payload)
+        self.assertEqual(status, 403, body)
+
+    def test_04d_sns_rejects_wrong_topic(self) -> None:
+        payload = {
+            "Type": "Notification",
+            "MessageId": f"msg-wrong-topic-{SUFFIX}",
+            "TopicArn": "arn:aws:sns:us-east-1:123456789012:wrong-topic",
+            "Message": "{}",
+        }
+        status, body = http_json("POST", sns_path(), payload)
+        self.assertEqual(status, 403, body)
 
     def test_05_sns_alarm_firing_and_ok(self) -> None:
         alarm_name = f"TestAlarm-Critical-{SUFFIX}"
@@ -258,13 +321,13 @@ class NocWebhookTests(unittest.TestCase):
             return {
                 "Type": "Notification",
                 "MessageId": f"msg-{state}-{SUFFIX}",
-                "TopicArn": "arn:aws:sns:us-east-1:123456789012:noc-demo",
+                "TopicArn": SNS_TOPIC_ARN,
                 "Subject": alarm_name,
                 "Message": json.dumps(message),
                 "Timestamp": iso_minutes_ago(0),
             }
 
-        status, body = http_json("POST", "/webhook/sns", sns_payload("ALARM"))
+        status, body = http_json("POST", sns_path(), sns_payload("ALARM"))
         self.assertEqual(status, 202, body)
         self.assertEqual(body["count"], 1)
 
@@ -275,7 +338,7 @@ class NocWebhookTests(unittest.TestCase):
         self.assertEqual(incident["host"], f"i-{SUFFIX}")
         print(f"\n[sns] incident #{incident['id']} open as P1")
 
-        status, body = http_json("POST", "/webhook/sns", sns_payload("OK"))
+        status, body = http_json("POST", sns_path(), sns_payload("OK"))
         self.assertEqual(status, 202, body)
 
         closed = wait_for_incident(

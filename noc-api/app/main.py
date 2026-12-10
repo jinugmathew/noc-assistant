@@ -12,7 +12,10 @@ Endpoints:
 
 import asyncio
 import logging
+import re
+import secrets
 from contextlib import asynccontextmanager, suppress
+from urllib.parse import urlparse
 
 import httpx
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
@@ -33,6 +36,32 @@ logging.basicConfig(
 # bot token, so force these loggers to WARNING (or higher) to keep it out of logs.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+
+class _StripQueryStringFilter(logging.Filter):
+    """Remove query strings from log records.
+
+    Uvicorn's access log includes the request path, and the SNS webhook carries
+    its shared secret in ``?token=...``. Dropping every query string keeps the
+    token out of logs even for requests we never handle ourselves.
+    """
+
+    _QUERY_RE = re.compile(r"\?[^\s\"']*")
+
+    @classmethod
+    def _clean(cls, value):
+        return cls._QUERY_RE.sub("", value) if isinstance(value, str) else value
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg = self._clean(record.msg)
+        if isinstance(record.args, tuple):
+            record.args = tuple(self._clean(arg) for arg in record.args)
+        elif isinstance(record.args, dict):
+            record.args = {key: self._clean(value) for key, value in record.args.items()}
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_StripQueryStringFilter())
 logger = logging.getLogger("noc-api")
 
 
@@ -84,6 +113,43 @@ async def _read_json(request: Request) -> dict | None:
     except Exception:
         return None
     return payload if isinstance(payload, dict) else None
+
+
+def _sns_forbidden() -> JSONResponse:
+    """Return a generic 403 without revealing which check failed."""
+    return JSONResponse(
+        status_code=403,
+        content={"status": "error", "detail": "Forbidden"},
+    )
+
+
+def _token_matches(provided: str, expected: str) -> bool:
+    """Compare the SNS query token in constant time.
+
+    An empty configured token always fails, so the endpoint is closed by
+    default until ``SNS_WEBHOOK_TOKEN`` is set.
+    """
+    if not expected:
+        return False
+    return secrets.compare_digest(
+        provided.encode("utf-8"), expected.encode("utf-8")
+    )
+
+
+def _is_allowed_subscribe_url(url: str) -> bool:
+    """Only allow HTTPS SubscribeURLs on an *.amazonaws.com host."""
+    if not url:
+        return False
+    try:
+        parsed = urlparse(url)
+        return (
+            parsed.scheme == "https"
+            and bool(parsed.hostname)
+            and parsed.hostname.endswith(".amazonaws.com")
+            and parsed.port in (None, 443)
+        )
+    except ValueError:
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -206,34 +272,77 @@ async def uptimekuma_webhook(
 async def sns_webhook(request: Request, background_tasks: BackgroundTasks) -> dict:
     """Receive AWS SNS messages.
 
+    The request must include ``?token=<SNS_WEBHOOK_TOKEN>`` and the message's
+    ``TopicArn`` must exactly match ``SNS_TOPIC_ARN``; otherwise we return 403.
+
     SNS sends a ``SubscriptionConfirmation`` first. By default we log it but do
     NOT visit the SubscribeURL, because this demo should never create or change
     cloud resources. Set ``SNS_AUTO_CONFIRM=true`` if you really want that.
     """
+    provided_token = request.query_params.get("token") or ""
+    if not _token_matches(provided_token, settings.sns_webhook_token):
+        logger.warning("SNS webhook rejected: missing or invalid token")
+        return _sns_forbidden()
+
     payload = await _read_json(request)
     if payload is None:
         return JSONResponse(status_code=400, content={"status": "error", "detail": "Invalid JSON body"})
+
+    topic_arn = str(payload.get("TopicArn") or "").strip()
+    if not settings.sns_topic_arn or topic_arn != settings.sns_topic_arn:
+        logger.warning("SNS webhook rejected: unexpected topic ARN")
+        return _sns_forbidden()
 
     message_type = str(
         payload.get("Type") or request.headers.get("x-amz-sns-message-type") or ""
     )
 
     if message_type == "SubscriptionConfirmation":
-        subscribe_url = payload.get("SubscribeURL")
+        subscribe_url = str(payload.get("SubscribeURL") or "")
         logger.info(
-            "SNS SubscriptionConfirmation received for topic %s (auto_confirm=%s)",
-            payload.get("TopicArn", "unknown"),
+            "SNS SubscriptionConfirmation received (auto_confirm=%s)",
             settings.sns_auto_confirm,
         )
-        if settings.sns_auto_confirm and subscribe_url:
+        if settings.sns_auto_confirm:
+            # Never fetch arbitrary URLs: HTTPS + *.amazonaws.com only, and no
+            # redirects (a redirect could point at an internal service).
+            if not _is_allowed_subscribe_url(subscribe_url):
+                logger.warning(
+                    "SNS subscription confirmation skipped: SubscribeURL is not "
+                    "an allowed AWS HTTPS URL"
+                )
+                return JSONResponse(
+                    status_code=400,
+                    content={"status": "error", "detail": "SubscribeURL is not allowed"},
+                )
+
             try:
-                async with httpx.AsyncClient(timeout=15) as client:
+                async with httpx.AsyncClient(
+                    timeout=15, follow_redirects=False
+                ) as client:
                     response = await client.get(subscribe_url)
-                response.raise_for_status()
+
+                if not response.is_success:
+                    logger.error(
+                        "SNS subscription confirmation failed with HTTP %s",
+                        response.status_code,
+                    )
+                    return JSONResponse(
+                        status_code=502,
+                        content={
+                            "status": "error",
+                            "detail": "Could not confirm subscription",
+                        },
+                    )
+
                 logger.info("SNS subscription confirmed")
                 return {"status": "subscription_confirmed"}
             except Exception as exc:
-                logger.error("SNS subscription confirmation failed: %s", exc)
+                # Log only the exception type: messages can contain the URL.
+                logger.error(
+                    "SNS subscription confirmation failed (%s)",
+                    type(exc).__name__,
+                )
                 return JSONResponse(
                     status_code=502,
                     content={"status": "error", "detail": "Could not confirm subscription"},
@@ -252,6 +361,7 @@ async def sns_webhook(request: Request, background_tasks: BackgroundTasks) -> di
         return {"status": "ignored", "count": 0}
 
     # "Notification", or a raw alarm JSON posted by hand during testing.
+    # Every request must still carry a valid token and TopicArn.
     events = parse_sns(payload)
     if events:
         background_tasks.add_task(process_events, events)

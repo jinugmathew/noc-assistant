@@ -253,7 +253,7 @@ def parse_sns(payload: dict[str, Any]) -> list[AlertEvent]:
                 host = str(dimension.get("value") or "-")
                 break
 
-    severity = _sns_severity(alarm_name, data)
+    severity = "P1" if new_state == "ALARM" else _sns_severity(alarm_name, data)
     summary = f"{alarm_name}: {reason}"[:1500]
 
     return [

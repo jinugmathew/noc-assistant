@@ -27,6 +27,8 @@ services:
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
       TELEGRAM_POLLING: ${TELEGRAM_POLLING:-true}
       SNS_AUTO_CONFIRM: ${SNS_AUTO_CONFIRM:-false}
+      SNS_WEBHOOK_TOKEN: ${SNS_WEBHOOK_TOKEN:-}
+      SNS_TOPIC_ARN: ${SNS_TOPIC_ARN:-}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     volumes:
       - noc_data:/data

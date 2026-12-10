@@ -53,6 +53,8 @@ class Settings:
     telegram_chat_id: str
     telegram_polling: bool
     sns_auto_confirm: bool
+    sns_webhook_token: str
+    sns_topic_arn: str
     log_level: str
     app_version: str = "1.0.0"
 
@@ -85,6 +87,8 @@ def _load_settings() -> Settings:
         telegram_chat_id=_env("TELEGRAM_CHAT_ID"),
         telegram_polling=_env_bool("TELEGRAM_POLLING", True),
         sns_auto_confirm=_env_bool("SNS_AUTO_CONFIRM", False),
+        sns_webhook_token=_env("SNS_WEBHOOK_TOKEN"),
+        sns_topic_arn=_env("SNS_TOPIC_ARN"),
         log_level=_env("LOG_LEVEL", "INFO").upper(),
     )
 

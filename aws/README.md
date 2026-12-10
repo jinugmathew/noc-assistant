@@ -10,13 +10,18 @@ so you can wire a real SNS topic later if you want.
 
 | SNS `Type` | Behaviour |
 |---|---|
-| `SubscriptionConfirmation` | Logged. Returns `confirmation_pending` unless `SNS_AUTO_CONFIRM=true`. |
+| `SubscriptionConfirmation` | Requires a valid `?token=` and `TopicArn`. Returns `confirmation_pending` unless `SNS_AUTO_CONFIRM=true`. |
 | `Notification` | Parses CloudWatch alarm JSON (or plain text) into an incident. |
 | `UnsubscribeConfirmation` | Logged and ignored. |
 
+Every request must include `?token=<SNS_WEBHOOK_TOKEN>` and a `TopicArn` that
+exactly matches `SNS_TOPIC_ARN`, otherwise noc-api returns 403. Both values are
+empty by default, which rejects all SNS requests until you set them in `.env`.
+
 `SNS_AUTO_CONFIRM` defaults to **false** on purpose: confirming a subscription is
 an action on a cloud resource. Turn it on only when you are deliberately testing
-with your own AWS account.
+with your own AWS account. When enabled, noc-api only fetches an HTTPS
+`SubscribeURL` whose host ends with `.amazonaws.com`.
 
 ## Example CloudWatch alarm notification
 
@@ -37,7 +42,7 @@ noc-api maps this to:
 
 - alert name: `HighCPU-Prod`
 - host: `i-0123456789abcdef0`
-- severity: `P1` (the name contains `Critical`/`Down`) or `P2` by default
+- severity: `P1` for `ALARM`
 - resolved when `NewStateValue` is `OK`
 
 You can test with the included script:
@@ -47,19 +52,22 @@ python tests/test_webhook.py
 ```
 
 It includes a subscription-confirmation test and an alarm firing/OK test, and
-never calls AWS.
+never calls AWS. Set `SNS_WEBHOOK_TOKEN` and `SNS_TOPIC_ARN` in your shell to
+match `.env` if you changed the defaults.
 
 ## If you later connect real AWS SNS
 
 1. Your local endpoint is not reachable from the internet. Use a tunnel
    (Cloudflare Tunnel, ngrok, ...) or deploy noc-api behind HTTPS.
-2. Create the topic and subscription in the AWS console (outside this project).
-3. Confirm the subscription manually, or set `SNS_AUTO_CONFIRM=true` for a
+2. Set `SNS_WEBHOOK_TOKEN` and `SNS_TOPIC_ARN` in `.env`, then subscribe the
+   topic to `https://your-host/webhook/sns?token=<SNS_WEBHOOK_TOKEN>`.
+3. Create the topic and subscription in the AWS console (outside this project).
+4. Confirm the subscription manually, or set `SNS_AUTO_CONFIRM=true` for a
    controlled test.
-4. **Before production:** verify the SNS message signature, check the topic ARN
-   allow-list, add authentication/rate limiting, and store secrets outside the
-   repo.
-5. Add an SNS topic policy that only allows the intended CloudWatch alarms to
+5. **Before production:** verify the SNS message signature, keep the token and
+   full webhook URL out of logs/screenshots, add rate limiting, and store
+   secrets outside the repo.
+6. Add an SNS topic policy that only allows the intended CloudWatch alarms to
    publish.
 
 ## Not included
