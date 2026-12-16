@@ -500,6 +500,15 @@ Planned next steps for a small cloud deployment:
 - Add a Lambda that reboots a failed instance (with clear guardrails).
 - Publish a simple public status page.
 
+## Stage 3: Auto-remediation
+
+CloudWatch alarm `noc-status-check` -> SNS topic `noc-alerts` -> two subscribers:
+
+- **noc-api**: `POST /webhook/sns?token=<SNS_WEBHOOK_TOKEN>` (requires the shared token and exact `SNS_TOPIC_ARN` match) stores the incident and triggers AI diagnosis/Telegram.
+- **Lambda auto-reboot** (`aws/lambda_auto_reboot.py`): on `ALARM` waits 20 seconds then reboots the configured instance only; it ignores `OK`. IAM is scoped to `ec2:RebootInstances` on one instance (policy in `aws/README.md`).
+
+> Test note: the end-to-end test used manually published alarm-format SNS messages because CloudShell was unavailable during account verification.
+
 ## License / attribution
 
 Student demo project. Use it, change it, and add your own screenshots and

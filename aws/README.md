@@ -70,10 +70,41 @@ match `.env` if you changed the defaults.
 6. Add an SNS topic policy that only allows the intended CloudWatch alarms to
    publish.
 
+## Lambda auto-reboot (Stage 3)
+
+`lambda_auto_reboot.py` is a minimal SNS subscriber that reboots a single EC2
+instance when a CloudWatch alarm enters `ALARM`. It ignores `OK` and other
+states.
+
+- Source: [`lambda_auto_reboot.py`](lambda_auto_reboot.py)
+- Trigger: SNS topic subscription (same topic used for noc-api).
+- Env vars: `INSTANCE_ID` (required), `WAIT_SECONDS` (default `20`).
+- Behavior: on `ALARM`, wait 20 seconds, then call `ec2:RebootInstances` for the
+  configured instance only.
+
+Minimal IAM policy (allow reboot on **one** instance only; replace region,
+account, and instance ID):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AllowRebootSingleInstance",
+      "Effect": "Allow",
+      "Action": "ec2:RebootInstances",
+      "Resource": "arn:aws:ec2:us-east-1:123456789012:instance/i-0123456789abcdef0"
+    }
+  ]
+}
+```
+
+Also attach the AWS-managed `AWSLambdaBasicExecutionRole` policy for CloudWatch
+Logs. Do not grant broader EC2 permissions.
+
 ## Not included
 
 - AWS CLI commands or Terraform/CloudFormation.
-- IAM policies.
 - SNS signature verification code.
 - Cost estimates.
 
